@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>חדר הכושר – כמה מתאמנים עכשיו</title>
+<style>
+  :root { --bg:#f4f5f7; --card:#fff; --ink:#1d2433; --muted:#6b7280; --free:#16a34a; --mid:#d97706; --busy:#dc2626; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: system-ui, -apple-system, "Segoe UI", Arial, sans-serif; background:var(--bg); color:var(--ink);
+         min-height:100vh; display:flex; align-items:center; justify-content:center; padding:16px; }
+  .card { background:var(--card); border-radius:20px; box-shadow:0 6px 24px rgba(0,0,0,.08); padding:28px 24px; width:100%; max-width:380px; text-align:center; }
+  h1 { font-size:1.15rem; margin:0 0 18px; color:var(--muted); font-weight:600; }
+  .num { font-size:5.5rem; font-weight:800; line-height:1; margin:6px 0; font-variant-numeric: tabular-nums; }
+  .label { font-size:1.05rem; margin-bottom:14px; }
+  .badge { display:inline-block; padding:6px 14px; border-radius:999px; color:#fff; font-weight:700; font-size:.95rem; }
+  .meta { margin-top:18px; font-size:.85rem; color:var(--muted); line-height:1.5; }
+  .err { color:var(--busy); }
+  .note { margin-top:14px; font-size:.75rem; color:var(--muted); }
+</style>
+</head>
+<body>
+<main class="card">
+  <h1>חדר הכושר</h1>
+  <div class="num" id="num">…</div>
+  <div class="label" id="label">טוען…</div>
+  <span class="badge" id="badge" style="display:none"></span>
+  <div class="meta" id="meta"></div>
+  <div class="note">המספר הוא הערכה אוטומטית שמתעדכנת כל דקה. אף אחד לא רואה את המצלמה ולא נשמרות תמונות.</div>
+</main>
+
+<script>
+// ---- settings ----
+const STATUS_URLS = ["https://gym17-count.avihai88.workers.dev/"];
+const MOTION_URL = "https://gym17-sensibo-motion.avihai88.workers.dev/"; // your existing Sensibo worker
+const STALE_MIN = 20;        // older than this = don't trust the camera count
+const EMPTY_AFTER_MIN = 10;  // no motion for this long = gym is empty
+const REFRESH_S = 60;
+// -------------------
+
+const $ = id => document.getElementById(id);
+const fmtTime = d => d.toLocaleTimeString("he-IL", { hour: "2-digit", minute: "2-digit", timeZone: "Asia/Jerusalem" });
+const minsAgo = d => Math.round((Date.now() - d.getTime()) / 60000);
+
+async function getJSON(url) {
+  const r = await fetch(url + (url.includes("?") ? "&" : "?") + "t=" + Date.now(), { cache: "no-store" });
+  if (!r.ok) throw new Error(r.status);
+  return r.json();
+}
+
+function show(count, note, isError) {
+  $("num").textContent = count === null ? "?" : count;
+  $("label").textContent = count === null ? "לא ידוע כרגע" : count === 1 ? "מתאמן אחד עכשיו" : `מתאמנים עכשיו`;
+  const b = $("badge");
+  if (count === null) { b.style.display = "none"; }
+  else {
+    b.style.display = "inline-block";
+    if (count === 0)      { b.textContent = "פנוי";   b.style.background = "var(--free)"; }
+    else if (count <= 3)  { b.textContent = "רגוע";   b.style.background = "var(--mid)"; }
+    else                  { b.textContent = "עמוס";   b.style.background = "var(--busy)"; }
+  }
+  $("meta").innerHTML = note;
+  $("meta").className = "meta" + (isError ? " err" : "");
+}
+
+async function getStatus() {
+  for (const u of STATUS_URLS) {
+    try { const s = await getJSON(u); if (s && s.ok) return s; } catch {}
+  }
+  return null;
+}
+
+async function refresh() {
+  const [st, mo] = await Promise.allSettled([getStatus(), getJSON(MOTION_URL)]);
+  const status = st.status === "fulfilled" ? st.value : null;
+  const motion = mo.status === "fulfilled" ? mo.value : null;
+
+  // Real-time hint from the motion sensor: long silence means the room is empty,
+  // even if the last camera count is older.
+  let noMotionFor = null;
+  if (motion && !motion.error && motion.hasMotion === false && motion.lastMotionTime) {
+    const t = new Date(motion.lastMotionTime);
+    if (!isNaN(t)) noMotionFor = minsAgo(t);
+  }
+  const motionNow = motion && motion.hasMotion === true;
+
+  if (status && status.ok && status.updated) {
+    const upd = new Date(status.updated);
+    const age = minsAgo(upd);
+    if (noMotionFor !== null && noMotionFor >= EMPTY_AFTER_MIN) {
+      show(0, `אין תנועה בחדר ${noMotionFor} דק׳ (חיישן תנועה)`);
+    } else if (age <= STALE_MIN) {
+      let note = `עודכן ב-${fmtTime(upd)} (לפני ${age} דק׳)`;
+      if (status.count === 0 && motionNow) note += "<br>החיישן מזהה תנועה עכשיו – ייתכן שמישהו נכנס";
+      show(status.count, note);
+    } else {
+      show(null, `אין עדכון מהמצלמה כבר ${age} דק׳` + (motionNow ? "<br>יש תנועה בחדר כרגע" : ""), true);
+    }
+  } else if (noMotionFor !== null && noMotionFor >= EMPTY_AFTER_MIN) {
+    show(0, `אין תנועה בחדר ${noMotionFor} דק׳ (חיישן תנועה)`);
+  } else {
+    show(null, "המונה לא זמין כרגע" + (motionNow ? "<br>יש תנועה בחדר כרגע" : ""), true);
+  }
+}
+
+refresh();
+setInterval(refresh, REFRESH_S * 1000);
+</script>
+</body>
+</html>

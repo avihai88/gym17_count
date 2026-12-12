@@ -1,0 +1,321 @@
+// gym17-count Cloudflare Worker
+//
+// GET /        -> {"ok":true,"count":2,"updated":"..."}   (public, cached 60 s)
+// GET /debug   -> snapshot + every detection, for the admin page only.
+//                 Needs header X-Admin-Key equal to the ADMIN_KEY secret.
+//
+// Settings (Worker -> Settings -> Variables and secrets):
+//   NVR_HOST     NVR public address (secret)
+//   NVR_PORT     NVR web port (secret)
+//   NVR_USER     limited NVR user (secret)
+//   NVR_PASS     its password (secret)
+//   ADMIN_KEY    long random string, only for you (secret)
+//   NVR_CHANNEL  optional, default 1901 (D19 main stream)
+//   MIN_SCORE    optional, default 0.7 (detection confidence 0..1)
+//   ROI          optional, floor polygon in 0..1 coordinates, e.g.
+//                [[0.05,0.2],[0.95,0.2],[0.95,1],[0.05,1]]
+//   ADMIN_ORIGIN optional, default https://avihai88.github.io
+// Binding (Worker -> Settings -> Bindings): Workers AI, variable name AI
+
+import { connect } from "cloudflare:sockets";
+
+const CACHE_MS = 60_000;
+const MODEL = "@cf/facebook/detr-resnet-50";
+
+let cached = null;   // { status, at }
+let inflight = null; // shared promise so simultaneous visitors trigger one check
+
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    const origin = request.headers.get("Origin") || "";
+    const adminOrigin = env.ADMIN_ORIGIN || "https://avihai88.github.io";
+
+    if (request.method === "OPTIONS") {
+      return withCors(new Response(null, { status: 204 }), url.pathname === "/debug" ? adminOrigin : "*");
+    }
+
+    if (url.pathname === "/debug") {
+      if (!env.ADMIN_KEY || request.headers.get("X-Admin-Key") !== env.ADMIN_KEY) {
+        return withCors(json({ ok: false, error: "unauthorized" }, 401), adminOrigin);
+      }
+      try {
+        return withCors(json(await analyze(env, true)), adminOrigin);
+      } catch (e) {
+        return withCors(json({ ok: false, error: String(e.message || e) }, 502), adminOrigin);
+      }
+    }
+
+    if (url.pathname === "/") {
+      if (!cached || Date.now() - cached.at > CACHE_MS) {
+        if (!inflight) {
+          inflight = analyze(env, false)
+            .then((s) => (cached = { status: s, at: Date.now() }))
+            .catch((e) => {
+              console.log("check failed:", String(e.message || e));
+              // retry sooner than a full minute after a failure
+              cached = { status: { ok: false, error: "camera unreachable", updated: nowIso() }, at: Date.now() - CACHE_MS + 15_000 };
+            })
+            .finally(() => (inflight = null));
+        }
+        await inflight;
+      }
+      return withCors(json(cached.status), "*");
+    }
+
+    return new Response("not found", { status: 404 });
+  },
+};
+
+// ---------- counting ----------
+
+async function analyze(env, debug) {
+  const jpg = await snapshot(env);
+  const { w, h } = jpegSize(jpg);
+  const res = await env.AI.run(MODEL, { image: [...jpg] });
+  const dets = Array.isArray(res) ? res : res?.response || res?.result || [];
+  const minScore = Number(env.MIN_SCORE || 0.7);
+  const roi = env.ROI ? JSON.parse(env.ROI) : null;
+
+  const people = [];
+  for (const d of dets) {
+    if (d.label !== "person" || d.score < 0.3) continue;
+    let { xmin, ymin, xmax, ymax } = d.box;
+    if (Math.max(xmax, ymax) > 1.5 && w && h) { xmin /= w; xmax /= w; ymin /= h; ymax /= h; }
+    const feet = [(xmin + xmax) / 2, ymax];
+    const inRoi = !roi || pointInPoly(feet, roi);
+    people.push({
+      score: Math.round(d.score * 100) / 100,
+      box: [xmin, ymin, xmax, ymax].map((v) => Math.round(v * 1000) / 1000),
+      inRoi,
+      counted: d.score >= minScore && inRoi,
+    });
+  }
+  // The model often draws several boxes on one person: keep the most confident
+  // and mark the others that overlap it heavily as duplicates.
+  people.sort((a, b) => b.score - a.score);
+  const kept = [];
+  for (const p of people) {
+    p.dup = kept.some((k) => sameObject(k.box, p.box));
+    if (p.dup) p.counted = false;
+    else kept.push(p);
+  }
+  const count = people.filter((p) => p.counted).length;
+  const status = { ok: true, count, updated: nowIso() };
+  if (!debug) return status;
+  return { ...status, width: w, height: h, minScore, roi, people, image: toBase64(jpg) };
+}
+
+function sameObject(a, b) {
+  const ix = Math.max(0, Math.min(a[2], b[2]) - Math.max(a[0], b[0]));
+  const iy = Math.max(0, Math.min(a[3], b[3]) - Math.max(a[1], b[1]));
+  const inter = ix * iy;
+  const areaA = (a[2] - a[0]) * (a[3] - a[1]), areaB = (b[2] - b[0]) * (b[3] - b[1]);
+  const iou = inter / (areaA + areaB - inter);
+  const contained = inter / Math.min(areaA, areaB); // e.g. a box on just the upper body
+  return iou > 0.45 || contained > 0.8;
+}
+
+function pointInPoly([x, y], poly) {
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const [xi, yi] = poly[i], [xj, yj] = poly[j];
+    if ((yi > y) !== (yj > y) && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) inside = !inside;
+  }
+  return inside;
+}
+
+// ---------- NVR snapshot over a raw TCP socket (Workers fetch() can't use IP:port) ----------
+
+async function snapshot(env) {
+  const host = env.NVR_HOST, port = Number(env.NVR_PORT || 80);
+  if (!host || !env.NVR_USER || !env.NVR_PASS) throw new Error("NVR settings missing");
+  const path = `/ISAPI/Streaming/channels/${env.NVR_CHANNEL || "1901"}/picture`;
+
+  let r = await httpGet(host, port, path, null);
+  if (r.status === 401) {
+    const challenges = r.headers["www-authenticate"] || [];
+    const digest = challenges.find((c) => /^digest/i.test(c));
+    let auth;
+    if (digest) auth = digestHeader(digest, env.NVR_USER, env.NVR_PASS, "GET", path);
+    else auth = "Basic " + btoa(`${env.NVR_USER}:${env.NVR_PASS}`);
+    r = await httpGet(host, port, path, auth);
+  }
+  if (r.status !== 200) throw new Error(`NVR HTTP ${r.status}`);
+  if (r.body[0] !== 0xff || r.body[1] !== 0xd8) throw new Error("NVR did not return a JPEG");
+  return r.body;
+}
+
+async function httpGet(host, port, path, auth) {
+  const socket = connect({ hostname: host, port });
+  try {
+    const writer = socket.writable.getWriter();
+    const req =
+      `GET ${path} HTTP/1.1\r\nHost: ${host}:${port}\r\nUser-Agent: gym17-count\r\nAccept: */*\r\nConnection: close\r\n` +
+      (auth ? `Authorization: ${auth}\r\n` : "") + "\r\n";
+    await writer.write(new TextEncoder().encode(req));
+    writer.releaseLock();
+
+    const reader = socket.readable.getReader();
+    const deadline = Date.now() + 15_000;
+    let buf = new Uint8Array(0);
+    for (;;) {
+      const left = deadline - Date.now();
+      if (left <= 0) throw new Error("NVR timeout");
+      const { value, done } = await Promise.race([
+        reader.read(),
+        new Promise((_, rej) => setTimeout(() => rej(new Error("NVR timeout")), left)),
+      ]);
+      if (done) break;
+      buf = concat(buf, value);
+      if (buf.length > 10_000_000) throw new Error("response too large");
+      const parsed = tryParse(buf, false);
+      if (parsed) return parsed;
+    }
+    const parsed = tryParse(buf, true);
+    if (!parsed) throw new Error("bad HTTP response from NVR");
+    return parsed;
+  } finally {
+    try { socket.close(); } catch {}
+  }
+}
+
+function tryParse(buf, closed) {
+  const sep = indexOf(buf, [13, 10, 13, 10]);
+  if (sep < 0) return null;
+  const head = latin1(buf.subarray(0, sep)).split("\r\n");
+  const status = parseInt(head[0].split(" ")[1], 10);
+  const headers = {};
+  for (const line of head.slice(1)) {
+    const i = line.indexOf(":");
+    if (i < 0) continue;
+    const k = line.slice(0, i).trim().toLowerCase();
+    (headers[k] ||= []).push(line.slice(i + 1).trim());
+  }
+  const raw = buf.subarray(sep + 4);
+  const te = (headers["transfer-encoding"] || [""])[0].toLowerCase();
+  if (te.includes("chunked")) {
+    const body = dechunk(raw);
+    return body ? { status, headers, body } : closed ? { status, headers, body: raw } : null;
+  }
+  const cl = headers["content-length"] ? parseInt(headers["content-length"][0], 10) : null;
+  if (cl !== null) return raw.length >= cl ? { status, headers, body: raw.subarray(0, cl) } : null;
+  return closed ? { status, headers, body: raw } : null;
+}
+
+function dechunk(raw) {
+  const out = [];
+  let i = 0;
+  for (;;) {
+    const eol = indexOf(raw, [13, 10], i);
+    if (eol < 0) return null;
+    const size = parseInt(latin1(raw.subarray(i, eol)).split(";")[0], 16);
+    if (Number.isNaN(size)) return null;
+    if (size === 0) return out.reduce((a, b) => concat(a, b), new Uint8Array(0));
+    const start = eol + 2;
+    if (raw.length < start + size + 2) return null;
+    out.push(raw.subarray(start, start + size));
+    i = start + size + 2;
+  }
+}
+
+function digestHeader(challenge, user, pass, method, uri) {
+  const p = {};
+  challenge.replace(/(\w+)=(?:"([^"]*)"|([^\s,]+))/g, (_, k, q, u) => (p[k.toLowerCase()] = q ?? u));
+  const ha1 = md5(`${user}:${p.realm}:${pass}`);
+  const ha2 = md5(`${method}:${uri}`);
+  const parts = [`username="${user}"`, `realm="${p.realm}"`, `nonce="${p.nonce}"`, `uri="${uri}"`, `algorithm=MD5`];
+  let response;
+  if (p.qop && p.qop.split(",").map((s) => s.trim()).includes("auth")) {
+    const nc = "00000001";
+    const cnonce = [...crypto.getRandomValues(new Uint8Array(8))].map((b) => b.toString(16).padStart(2, "0")).join("");
+    response = md5(`${ha1}:${p.nonce}:${nc}:${cnonce}:auth:${ha2}`);
+    parts.push(`qop=auth`, `nc=${nc}`, `cnonce="${cnonce}"`);
+  } else {
+    response = md5(`${ha1}:${p.nonce}:${ha2}`);
+  }
+  parts.push(`response="${response}"`);
+  if (p.opaque) parts.push(`opaque="${p.opaque}"`);
+  return "Digest " + parts.join(", ");
+}
+
+// ---------- small helpers ----------
+
+export function md5(str) {
+  const bytes = new TextEncoder().encode(str);
+  const K = new Uint32Array(64);
+  for (let i = 0; i < 64; i++) K[i] = Math.floor(Math.abs(Math.sin(i + 1)) * 2 ** 32);
+  const S = [7, 12, 17, 22, 5, 9, 14, 20, 4, 11, 16, 23, 6, 10, 15, 21];
+  const len = bytes.length, nBlocks = ((len + 8) >>> 6) + 1;
+  const words = new Uint32Array(nBlocks * 16);
+  for (let i = 0; i < len; i++) words[i >> 2] |= bytes[i] << ((i % 4) * 8);
+  words[len >> 2] |= 0x80 << ((len % 4) * 8);
+  words[nBlocks * 16 - 2] = (len * 8) >>> 0;
+  words[nBlocks * 16 - 1] = Math.floor(len / 2 ** 29);
+  let a0 = 0x67452301, b0 = 0xefcdab89, c0 = 0x98badcfe, d0 = 0x10325476;
+  for (let blk = 0; blk < nBlocks; blk++) {
+    let A = a0, B = b0, C = c0, D = d0;
+    for (let i = 0; i < 64; i++) {
+      let F, g;
+      if (i < 16) { F = (B & C) | (~B & D); g = i; }
+      else if (i < 32) { F = (D & B) | (~D & C); g = (5 * i + 1) % 16; }
+      else if (i < 48) { F = B ^ C ^ D; g = (3 * i + 5) % 16; }
+      else { F = C ^ (B | ~D); g = (7 * i) % 16; }
+      F = (F + A + K[i] + words[blk * 16 + g]) >>> 0;
+      const s = S[(i >> 4) * 4 + (i % 4)];
+      A = D; D = C; C = B;
+      B = (B + ((F << s) | (F >>> (32 - s)))) >>> 0;
+    }
+    a0 = (a0 + A) >>> 0; b0 = (b0 + B) >>> 0; c0 = (c0 + C) >>> 0; d0 = (d0 + D) >>> 0;
+  }
+  return [a0, b0, c0, d0]
+    .map((x) => [0, 8, 16, 24].map((s) => ((x >>> s) & 255).toString(16).padStart(2, "0")).join(""))
+    .join("");
+}
+
+export function jpegSize(b) {
+  let i = 2;
+  while (i + 9 < b.length) {
+    if (b[i] !== 0xff) { i++; continue; }
+    const m = b[i + 1];
+    if (m === 0xd8 || m === 0x01 || (m >= 0xd0 && m <= 0xd7) || m === 0xff) { i += m === 0xff ? 1 : 2; continue; }
+    if (m >= 0xc0 && m <= 0xcf && m !== 0xc4 && m !== 0xc8 && m !== 0xcc) {
+      return { h: (b[i + 5] << 8) | b[i + 6], w: (b[i + 7] << 8) | b[i + 8] };
+    }
+    i += 2 + ((b[i + 2] << 8) | b[i + 3]);
+  }
+  return { w: 0, h: 0 };
+}
+
+function concat(a, b) {
+  const out = new Uint8Array(a.length + b.length);
+  out.set(a); out.set(b, a.length);
+  return out;
+}
+function indexOf(buf, pat, from = 0) {
+  outer: for (let i = from; i <= buf.length - pat.length; i++) {
+    for (let j = 0; j < pat.length; j++) if (buf[i + j] !== pat[j]) continue outer;
+    return i;
+  }
+  return -1;
+}
+function latin1(bytes) {
+  let s = "";
+  for (let i = 0; i < bytes.length; i += 8192) s += String.fromCharCode(...bytes.subarray(i, i + 8192));
+  return s;
+}
+function toBase64(bytes) { return btoa(latin1(bytes)); }
+function nowIso() { return new Date().toISOString().replace(/\.\d+Z$/, "Z"); }
+function json(obj, status = 200) {
+  return new Response(JSON.stringify(obj), {
+    status,
+    headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" },
+  });
+}
+function withCors(res, origin) {
+  res.headers.set("Access-Control-Allow-Origin", origin);
+  res.headers.set("Access-Control-Allow-Headers", "X-Admin-Key");
+  res.headers.set("Access-Control-Allow-Methods", "GET, OPTIONS");
+  res.headers.set("Vary", "Origin");
+  return res;
+}

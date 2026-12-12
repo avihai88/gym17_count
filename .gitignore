@@ -1,0 +1,6 @@
+debug.jpg
+*.jpg
+*.png
+out/
+yolov8n.pt
+__pycache__/

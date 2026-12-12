@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>חדר הכושר – בדיקת מונה (מנהל)</title>
+<style>
+  body { margin:0; font-family: system-ui, -apple-system, "Segoe UI", Arial, sans-serif; background:#111827; color:#e5e7eb; padding:16px; }
+  .wrap { max-width:1100px; margin:0 auto; }
+  h1 { font-size:1.2rem; margin:0 0 12px; }
+  .row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-bottom:10px; }
+  input { background:#1f2937; color:#e5e7eb; border:1px solid #374151; border-radius:8px; padding:8px 10px; min-width:240px; direction:ltr; }
+  button { background:#2563eb; color:#fff; border:0; border-radius:8px; padding:8px 14px; font-weight:600; cursor:pointer; }
+  button.ghost { background:#374151; }
+  #canvas { width:100%; height:auto; border-radius:10px; background:#000; display:block; cursor:crosshair; }
+  .legend span { display:inline-block; margin-left:14px; font-size:.85rem; }
+  .sw { display:inline-block; width:12px; height:12px; border-radius:3px; vertical-align:middle; margin-left:4px; }
+  table { border-collapse:collapse; width:100%; font-size:.85rem; margin-top:10px; direction:ltr; }
+  td, th { border-bottom:1px solid #374151; padding:4px 6px; text-align:left; }
+  pre { background:#1f2937; padding:8px; border-radius:8px; direction:ltr; white-space:pre-wrap; word-break:break-all; }
+  .big { font-size:1.4rem; font-weight:800; }
+  .muted { color:#9ca3af; font-size:.85rem; }
+  .err { color:#f87171; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>בדיקת מונה המתאמנים – למנהל בלבד</h1>
+  <div class="row">
+    <input id="key" type="password" placeholder="ADMIN_KEY" autocomplete="off">
+    <label class="muted"><input id="remember" type="checkbox" style="min-width:0"> לזכור במכשיר הזה</label>
+    <button id="go">צלם ובדוק עכשיו</button>
+    <span id="msg" class="muted"></span>
+  </div>
+  <div class="row"><span class="big" id="count"></span><span class="muted" id="when"></span>
+    <label class="muted"><input id="showDup" type="checkbox" style="min-width:0" onchange="draw()"> להציג כפילויות</label></div>
+  <div class="legend muted">
+    <span><i class="sw" style="background:#22c55e"></i>נספר</span>
+    <span><i class="sw" style="background:#f59e0b"></i>זוהה אבל מחוץ לאזור הספירה</span>
+    <span><i class="sw" style="background:#9ca3af"></i>ביטחון נמוך מדי – לא נספר</span>
+    <span><i class="sw" style="background:#a78bfa"></i>כפילות של אדם שכבר נספר</span>
+    <span><i class="sw" style="background:#38bdf8"></i>אזור הספירה (ROI)</span>
+  </div>
+  <canvas id="canvas" width="16" height="9"></canvas>
+  <table id="tbl"></table>
+
+  <h1 style="margin-top:22px">הגדרת אזור ספירה (אופציונלי)</h1>
+  <p class="muted">לחץ על התמונה כדי לסמן את פינות רצפת חדר הכושר, בלי המראות, החלונות והמסדרון. נספר רק מי שהרגליים שלו בתוך האזור. כשסיימת, העתק את השורה למשתנה <b>ROI</b> ב-Worker.</p>
+  <div class="row"><button class="ghost" id="undo">בטל נקודה</button><button class="ghost" id="clear">נקה</button><button class="ghost" id="copy">העתק</button></div>
+  <pre id="roiOut">(לא סומן)</pre>
+  <p class="muted">התמונה מוצגת רק בדפדפן שלך ולא נשמרת בשום מקום.</p>
+</div>
+
+<script>
+const WORKER = "https://gym17-count.avihai88.workers.dev";
+const $ = id => document.getElementById(id);
+const cv = $("canvas"), ctx = cv.getContext("2d");
+let last = null, img = null, draft = [];
+
+try { const k = localStorage.getItem("gym17_admin_key"); if (k) { $("key").value = k; $("remember").checked = true; } } catch {}
+
+$("go").onclick = async () => {
+  const key = $("key").value.trim();
+  if (!key) { $("msg").textContent = "הכנס ADMIN_KEY"; return; }
+  try { $("remember").checked ? localStorage.setItem("gym17_admin_key", key) : localStorage.removeItem("gym17_admin_key"); } catch {}
+  $("msg").className = "muted"; $("msg").textContent = "מצלם ומנתח…"; $("go").disabled = true;
+  try {
+    const r = await fetch(WORKER + "/debug", { headers: { "X-Admin-Key": key }, cache: "no-store" });
+    const d = await r.json();
+    if (!d.ok) throw new Error(d.error || ("HTTP " + r.status));
+    last = d;
+    img = new Image();
+    img.onload = () => { draw(); $("msg").textContent = ""; };
+    img.src = "data:image/jpeg;base64," + d.image;
+    $("count").textContent = `נספרו: ${d.count}`;
+    $("when").textContent = ` · ${new Date(d.updated).toLocaleTimeString("he-IL")} · סף ביטחון ${d.minScore}`;
+    table(d);
+  } catch (e) {
+    $("msg").className = "err"; $("msg").textContent = "שגיאה: " + e.message;
+  } finally { $("go").disabled = false; }
+};
+
+function draw() {
+  if (!img) return;
+  cv.width = img.naturalWidth; cv.height = img.naturalHeight;
+  const W = cv.width, H = cv.height, lw = Math.max(2, W / 400);
+  ctx.drawImage(img, 0, 0);
+  poly(last.roi, "#38bdf8", lw, true);
+  poly(draft.length ? draft : null, "#e879f9", lw, false, true);
+  last.people.forEach((p, i) => {
+    const [x1, y1, x2, y2] = p.box;
+    const col = p.counted ? "#22c55e" : p.dup ? "#a78bfa" : (p.score >= last.minScore ? "#f59e0b" : "#9ca3af");
+    if (p.dup && !$("showDup").checked) return;
+    ctx.strokeStyle = col; ctx.lineWidth = lw * 1.5;
+    ctx.strokeRect(x1 * W, y1 * H, (x2 - x1) * W, (y2 - y1) * H);
+    ctx.beginPath(); ctx.arc((x1 + x2) / 2 * W, y2 * H, lw * 3, 0, 7); ctx.fillStyle = col; ctx.fill();
+    const label = `#${i + 1} ${Math.round(p.score * 100)}%`;
+    ctx.font = `bold ${Math.max(14, W / 60)}px system-ui`;
+    const tw = ctx.measureText(label).width + 8, th = Math.max(18, W / 50);
+    ctx.fillStyle = col; ctx.fillRect(x1 * W, Math.max(0, y1 * H - th), tw, th);
+    ctx.fillStyle = "#000"; ctx.textAlign = "left"; ctx.textBaseline = "bottom";
+    ctx.fillText(label, x1 * W + 4, Math.max(th, y1 * H) - 2);
+  });
+}
+
+function poly(pts, color, lw, closed, dots) {
+  if (!pts || !pts.length) return;
+  const W = cv.width, H = cv.height;
+  ctx.strokeStyle = color; ctx.lineWidth = lw; ctx.setLineDash(closed ? [lw * 4, lw * 3] : []);
+  ctx.beginPath(); pts.forEach(([x, y], i) => i ? ctx.lineTo(x * W, y * H) : ctx.moveTo(x * W, y * H));
+  if (closed || pts.length > 2) ctx.closePath(); ctx.stroke(); ctx.setLineDash([]);
+  if (dots) pts.forEach(([x, y]) => { ctx.beginPath(); ctx.arc(x * W, y * H, lw * 3, 0, 7); ctx.fillStyle = color; ctx.fill(); });
+}
+
+function table(d) {
+  $("tbl").innerHTML = "<tr><th>#</th><th>confidence</th><th>in ROI</th><th>duplicate</th><th>counted</th></tr>" +
+    d.people.map((p, i) => `<tr><td>${i + 1}</td><td>${Math.round(p.score * 100)}%</td><td>${p.inRoi ? "yes" : "no"}</td><td>${p.dup ? "yes" : ""}</td><td>${p.counted ? "✔" : "—"}</td></tr>`).join("");
+}
+
+cv.onclick = e => {
+  if (!img) return;
+  const r = cv.getBoundingClientRect();
+  const x = +((e.clientX - r.left) / r.width).toFixed(3), y = +((e.clientY - r.top) / r.height).toFixed(3);
+  draft.push([x, y]); roiText(); draw();
+};
+$("undo").onclick = () => { draft.pop(); roiText(); draw(); };
+$("clear").onclick = () => { draft = []; roiText(); draw(); };
+$("copy").onclick = () => navigator.clipboard?.writeText($("roiOut").textContent);
+function roiText() { $("roiOut").textContent = draft.length >= 3 ? JSON.stringify(draft) : draft.length ? "(צריך לפחות 3 נקודות)" : "(לא סומן)"; }
+</script>
+</body>
+</html>
