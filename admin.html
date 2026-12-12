@@ -41,12 +41,13 @@
     <span><i class="sw" style="background:#9ca3af"></i>ביטחון נמוך מדי – לא נספר</span>
     <span><i class="sw" style="background:#a78bfa"></i>כפילות של אדם שכבר נספר</span>
     <span><i class="sw" style="background:#38bdf8"></i>אזור הספירה (ROI)</span>
+    <span><i class="sw" style="background:#fbbf24"></i>אזורי מכשירים</span>
   </div>
   <canvas id="canvas" width="16" height="9"></canvas>
   <table id="tbl"></table>
 
   <h1 style="margin-top:22px">הגדרת אזור ספירה (אופציונלי)</h1>
-  <p class="muted">לחץ על התמונה כדי לסמן את פינות רצפת חדר הכושר, בלי המראות, החלונות והמסדרון. נספר רק מי שהרגליים שלו בתוך האזור. כשסיימת, העתק את השורה למשתנה <b>ROI</b> ב-Worker.</p>
+  <p class="muted">אפשר להשתמש באותו כלי גם לסימון אזור של מכשיר (בשביל המשתנה MACHINES). לחץ על התמונה כדי לסמן את פינות רצפת חדר הכושר, בלי המראות, החלונות והמסדרון. נספר רק מי שהרגליים שלו בתוך האזור. כשסיימת, העתק את השורה למשתנה <b>ROI</b> ב-Worker.</p>
   <div class="row"><button class="ghost" id="undo">בטל נקודה</button><button class="ghost" id="clear">נקה</button><button class="ghost" id="copy">העתק</button></div>
   <pre id="roiOut">(לא סומן)</pre>
   <p class="muted">התמונה מוצגת רק בדפדפן שלך ולא נשמרת בשום מקום.</p>
@@ -87,6 +88,13 @@ function draw() {
   const W = cv.width, H = cv.height, lw = Math.max(2, W / 400);
   ctx.drawImage(img, 0, 0);
   poly(last.roi, "#38bdf8", lw, true);
+  (last.machineZones || []).forEach(m => {
+    poly(m.zone, "#fbbf24", lw, true);
+    const cx = m.zone.reduce((a, p) => a + p[0], 0) / m.zone.length * W, cy = m.zone.reduce((a, p) => a + p[1], 0) / m.zone.length * H;
+    ctx.font = `bold ${Math.max(12, W / 70)}px system-ui`; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    ctx.fillStyle = "rgba(0,0,0,.6)"; const tw = ctx.measureText(m.name).width + 8; ctx.fillRect(cx - tw / 2, cy - 10, tw, 20);
+    ctx.fillStyle = "#fbbf24"; ctx.fillText(m.name, cx, cy);
+  });
   poly(draft.length ? draft : null, "#e879f9", lw, false, true);
   last.people.forEach((p, i) => {
     const [x1, y1, x2, y2] = p.box;
@@ -114,8 +122,8 @@ function poly(pts, color, lw, closed, dots) {
 }
 
 function table(d) {
-  $("tbl").innerHTML = "<tr><th>#</th><th>confidence</th><th>in ROI</th><th>duplicate</th><th>counted</th></tr>" +
-    d.people.map((p, i) => `<tr><td>${i + 1}</td><td>${Math.round(p.score * 100)}%</td><td>${p.inRoi ? "yes" : "no"}</td><td>${p.dup ? "yes" : ""}</td><td>${p.counted ? "✔" : "—"}</td></tr>`).join("");
+  $("tbl").innerHTML = "<tr><th>#</th><th>confidence</th><th>in ROI</th><th>duplicate</th><th>counted</th><th>machine</th></tr>" +
+    d.people.map((p, i) => `<tr><td>${i + 1}</td><td>${Math.round(p.score * 100)}%</td><td>${p.inRoi ? "yes" : "no"}</td><td>${p.dup ? "yes" : ""}</td><td>${p.counted ? "✔" : "—"}</td><td>${p.machine || ""}</td></tr>`).join("");
 }
 
 cv.onclick = e => {

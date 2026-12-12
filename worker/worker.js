@@ -14,6 +14,9 @@
 //   MIN_SCORE    optional, default 0.7 (detection confidence 0..1)
 //   ROI          optional, floor polygon in 0..1 coordinates, e.g.
 //                [[0.05,0.2],[0.95,0.2],[0.95,1],[0.05,1]]
+//   MACHINES     optional, machine areas for "who is on which machine", e.g.
+//                [{"name":"Treadmill","zone":[[0.06,0.6],[0.33,0.47],[0.37,0.55],[0.13,0.8]]}]
+//                A counted person is on a machine when their feet are inside its zone.
 //   ADMIN_ORIGIN optional, default https://avihai88.github.io
 // Binding (Worker -> Settings -> Bindings): Workers AI, variable name AI
 
@@ -101,9 +104,21 @@ async function analyze(env, debug) {
     else kept.push(p);
   }
   const count = people.filter((p) => p.counted).length;
-  const status = { ok: true, count, updated: nowIso() };
+
+  // Which machine each counted person is on: the zone that contains their feet.
+  const machines = env.MACHINES ? JSON.parse(env.MACHINES) : [];
+  for (const p of people) {
+    if (!p.counted) continue;
+    const feet = [(p.box[0] + p.box[2]) / 2, p.box[3]];
+    const m = machines.find((m) => pointInPoly(feet, m.zone));
+    if (m) p.machine = m.name;
+  }
+  const status = {
+    ok: true, count, updated: nowIso(),
+    machines: machines.map((m) => ({ name: m.name, busy: people.some((p) => p.machine === m.name) })),
+  };
   if (!debug) return status;
-  return { ...status, width: w, height: h, minScore, roi, people, image: toBase64(jpg) };
+  return { ...status, width: w, height: h, minScore, roi, machineZones: machines, people, image: toBase64(jpg) };
 }
 
 function sameObject(a, b) {

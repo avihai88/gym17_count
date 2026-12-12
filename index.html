@@ -16,6 +16,10 @@
   .badge { display:inline-block; padding:6px 14px; border-radius:999px; color:#fff; font-weight:700; font-size:.95rem; }
   .meta { margin-top:18px; font-size:.85rem; color:var(--muted); line-height:1.5; }
   .err { color:var(--busy); }
+  .machines { display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:18px; }
+  .m { border-radius:12px; padding:8px 10px; font-size:.9rem; background:#f1f5f9; display:flex; justify-content:space-between; align-items:center; }
+  .m b { font-weight:600; }
+  .m span { font-size:.8rem; font-weight:700; padding:2px 8px; border-radius:999px; color:#fff; }
   .note { margin-top:14px; font-size:.75rem; color:var(--muted); }
 </style>
 </head>
@@ -26,6 +30,7 @@
   <div class="label" id="label">טוען…</div>
   <span class="badge" id="badge" style="display:none"></span>
   <div class="meta" id="meta"></div>
+  <div class="machines" id="machines"></div>
   <div class="note">המספר הוא הערכה אוטומטית שמתעדכנת כל דקה. אף אחד לא רואה את המצלמה ולא נשמרות תמונות.</div>
 </main>
 
@@ -46,6 +51,14 @@ async function getJSON(url) {
   const r = await fetch(url + (url.includes("?") ? "&" : "?") + "t=" + Date.now(), { cache: "no-store" });
   if (!r.ok) throw new Error(r.status);
   return r.json();
+}
+
+function showMachines(list) {
+  const el = $("machines");
+  if (!list || !list.length) { el.innerHTML = ""; return; }
+  el.innerHTML = list.map(m =>
+    `<div class="m"><b>${m.name}</b><span style="background:${m.busy ? "var(--busy)" : "var(--free)"}">${m.busy ? "תפוס" : "פנוי"}</span></div>`
+  ).join("");
 }
 
 function show(count, note, isError) {
@@ -71,6 +84,7 @@ async function getStatus() {
 }
 
 async function refresh() {
+  showMachines(null);
   const [st, mo] = await Promise.allSettled([getStatus(), getJSON(MOTION_URL)]);
   const status = st.status === "fulfilled" ? st.value : null;
   const motion = mo.status === "fulfilled" ? mo.value : null;
@@ -93,6 +107,7 @@ async function refresh() {
       let note = `עודכן ב-${fmtTime(upd)} (לפני ${age} דק׳)`;
       if (status.count === 0 && motionNow) note += "<br>החיישן מזהה תנועה עכשיו – ייתכן שמישהו נכנס";
       show(status.count, note);
+      showMachines(status.machines);
     } else {
       show(null, `אין עדכון מהמצלמה כבר ${age} דק׳` + (motionNow ? "<br>יש תנועה בחדר כרגע" : ""), true);
     }
