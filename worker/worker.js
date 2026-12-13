@@ -11,6 +11,7 @@
 //   NVR_PASS     its password (secret)
 //   ADMIN_KEY    long random string, only for you (secret)
 //   NVR_CHANNEL  optional, default 1901 (D19 main stream)
+//   SNAPSHOT_SIZE optional, e.g. 1920x1080 (NVR default snapshot is often only 704x576)
 //   MIN_SCORE    optional, default 0.7 (detection confidence 0..1)
 //   ROI          optional, floor polygon in 0..1 coordinates, e.g.
 //                [[0.05,0.2],[0.95,0.2],[0.95,1],[0.05,1]]
@@ -80,7 +81,9 @@ export default {
 async function analyze(env, debug) {
   const jpg = await snapshot(env);
   const { w, h } = jpegSize(jpg);
-  const res = await env.AI.run(MODEL, { image: [...jpg] });
+  const image = new Array(jpg.length); // plain loop: ~10x faster than [...jpg] on big images
+  for (let i = 0; i < jpg.length; i++) image[i] = jpg[i];
+  const res = await env.AI.run(MODEL, { image });
   const dets = Array.isArray(res) ? res : res?.response || res?.result || [];
   const minScore = Number(env.MIN_SCORE || 0.7);
   const roi = env.ROI ? JSON.parse(env.ROI) : null;
@@ -175,7 +178,8 @@ function pointInPoly([x, y], poly) {
 async function snapshot(env) {
   const host = env.NVR_HOST, port = Number(env.NVR_PORT || 80);
   if (!host || !env.NVR_USER || !env.NVR_PASS) throw new Error("NVR settings missing");
-  const path = `/ISAPI/Streaming/channels/${env.NVR_CHANNEL || "1901"}/picture`;
+  const q = env.SNAPSHOT_SIZE ? `?videoResolutionWidth=${env.SNAPSHOT_SIZE.split("x")[0]}&videoResolutionHeight=${env.SNAPSHOT_SIZE.split("x")[1]}` : "";
+  const path = `/ISAPI/Streaming/channels/${env.NVR_CHANNEL || "1901"}/picture${q}`;
 
   let r = await httpGet(host, port, path, null);
   if (r.status === 401) {
@@ -201,9 +205,11 @@ async function httpGet(host, port, path, auth) {
     await writer.write(new TextEncoder().encode(req));
     writer.releaseLock();
 
+    // Collect chunks and join once at the end (cheap on CPU for large images).
     const reader = socket.readable.getReader();
     const deadline = Date.now() + 15_000;
-    let buf = new Uint8Array(0);
+    const chunks = [];
+    let total = 0, head = null, bodyLen = null, chunked = false;
     for (;;) {
       const left = deadline - Date.now();
       if (left <= 0) throw new Error("NVR timeout");
@@ -212,40 +218,58 @@ async function httpGet(host, port, path, auth) {
         new Promise((_, rej) => setTimeout(() => rej(new Error("NVR timeout")), left)),
       ]);
       if (done) break;
-      buf = concat(buf, value);
-      if (buf.length > 10_000_000) throw new Error("response too large");
-      const parsed = tryParse(buf, false);
-      if (parsed) return parsed;
+      chunks.push(value);
+      total += value.length;
+      if (total > 10_000_000) throw new Error("response too large");
+      if (!head) {
+        const buf = joinChunks(chunks, total);
+        chunks.length = 0; chunks.push(buf);
+        const sep = indexOf(buf, [13, 10, 13, 10]);
+        if (sep >= 0) {
+          head = parseHead(buf.subarray(0, sep));
+          head.bodyStart = sep + 4;
+          chunked = (head.headers["transfer-encoding"] || [""])[0].toLowerCase().includes("chunked");
+          if (!chunked && head.headers["content-length"]) bodyLen = parseInt(head.headers["content-length"][0], 10);
+        }
+      }
+      if (head && bodyLen !== null && total - head.bodyStart >= bodyLen) break;
+      if (head && chunked && endsWithLastChunk(value)) break;
     }
-    const parsed = tryParse(buf, true);
-    if (!parsed) throw new Error("bad HTTP response from NVR");
-    return parsed;
+    const buf = joinChunks(chunks, total);
+    if (!head) throw new Error("bad HTTP response from NVR");
+    let body = buf.subarray(head.bodyStart);
+    if (chunked) body = dechunk(body) || body;
+    else if (bodyLen !== null) body = body.subarray(0, bodyLen);
+    return { status: head.status, headers: head.headers, body };
   } finally {
     try { socket.close(); } catch {}
   }
 }
 
-function tryParse(buf, closed) {
-  const sep = indexOf(buf, [13, 10, 13, 10]);
-  if (sep < 0) return null;
-  const head = latin1(buf.subarray(0, sep)).split("\r\n");
-  const status = parseInt(head[0].split(" ")[1], 10);
+function joinChunks(chunks, total) {
+  if (chunks.length === 1) return chunks[0];
+  const out = new Uint8Array(total);
+  let o = 0;
+  for (const c of chunks) { out.set(c, o); o += c.length; }
+  return out;
+}
+
+function endsWithLastChunk(v) {
+  const n = v.length;
+  return n >= 5 && v[n - 5] === 48 && v[n - 4] === 13 && v[n - 3] === 10 && v[n - 2] === 13 && v[n - 1] === 10;
+}
+
+function parseHead(bytes) {
+  const lines = latin1(bytes).split("\r\n");
+  const status = parseInt(lines[0].split(" ")[1], 10);
   const headers = {};
-  for (const line of head.slice(1)) {
+  for (const line of lines.slice(1)) {
     const i = line.indexOf(":");
     if (i < 0) continue;
     const k = line.slice(0, i).trim().toLowerCase();
     (headers[k] ||= []).push(line.slice(i + 1).trim());
   }
-  const raw = buf.subarray(sep + 4);
-  const te = (headers["transfer-encoding"] || [""])[0].toLowerCase();
-  if (te.includes("chunked")) {
-    const body = dechunk(raw);
-    return body ? { status, headers, body } : closed ? { status, headers, body: raw } : null;
-  }
-  const cl = headers["content-length"] ? parseInt(headers["content-length"][0], 10) : null;
-  if (cl !== null) return raw.length >= cl ? { status, headers, body: raw.subarray(0, cl) } : null;
-  return closed ? { status, headers, body: raw } : null;
+  return { status, headers };
 }
 
 function dechunk(raw) {
@@ -256,7 +280,7 @@ function dechunk(raw) {
     if (eol < 0) return null;
     const size = parseInt(latin1(raw.subarray(i, eol)).split(";")[0], 16);
     if (Number.isNaN(size)) return null;
-    if (size === 0) return out.reduce((a, b) => concat(a, b), new Uint8Array(0));
+    if (size === 0) return joinChunks(out, out.reduce((n, c) => n + c.length, 0));
     const start = eol + 2;
     if (raw.length < start + size + 2) return null;
     out.push(raw.subarray(start, start + size));
