@@ -40,6 +40,7 @@
     <span><i class="sw" style="background:#f59e0b"></i>זוהה אבל מחוץ לאזור הספירה</span>
     <span><i class="sw" style="background:#9ca3af"></i>ביטחון נמוך מדי – לא נספר</span>
     <span><i class="sw" style="background:#a78bfa"></i>כפילות של אדם שכבר נספר</span>
+    <span><i class="sw" style="background:#ef4444"></i>חפץ ידוע (רשימת התעלמות)</span>
     <span><i class="sw" style="background:#38bdf8"></i>אזור הספירה (ROI)</span>
     <span><i class="sw" style="background:#fbbf24"></i>אזורי מכשירים</span>
   </div>
@@ -88,6 +89,7 @@ function draw() {
   const W = cv.width, H = cv.height, lw = Math.max(2, W / 400);
   ctx.drawImage(img, 0, 0);
   poly(last.roi, "#38bdf8", lw, true);
+  (last.ignore || []).forEach(([a, b, c, d]) => { ctx.strokeStyle = "#ef4444"; ctx.lineWidth = lw; ctx.setLineDash([lw * 2, lw * 2]); ctx.strokeRect(a * W, b * H, (c - a) * W, (d - b) * H); ctx.setLineDash([]); });
   (last.machineZones || []).forEach(m => {
     poly(m.zone, "#fbbf24", lw, true);
     const cx = m.zone.reduce((a, p) => a + p[0], 0) / m.zone.length * W, cy = m.zone.reduce((a, p) => a + p[1], 0) / m.zone.length * H;
@@ -98,7 +100,7 @@ function draw() {
   poly(draft.length ? draft : null, "#e879f9", lw, false, true);
   last.people.forEach((p, i) => {
     const [x1, y1, x2, y2] = p.box;
-    const col = p.counted ? "#22c55e" : p.dup ? "#a78bfa" : (p.score >= last.minScore ? "#f59e0b" : "#9ca3af");
+    const col = p.counted ? "#22c55e" : p.ignored ? "#ef4444" : p.dup ? "#a78bfa" : (p.score >= last.minScore ? "#f59e0b" : "#9ca3af");
     if (p.dup && !$("showDup").checked) return;
     ctx.strokeStyle = col; ctx.lineWidth = lw * 1.5;
     ctx.strokeRect(x1 * W, y1 * H, (x2 - x1) * W, (y2 - y1) * H);
@@ -122,8 +124,8 @@ function poly(pts, color, lw, closed, dots) {
 }
 
 function table(d) {
-  $("tbl").innerHTML = "<tr><th>#</th><th>confidence</th><th>in ROI</th><th>duplicate</th><th>counted</th><th>machine</th></tr>" +
-    d.people.map((p, i) => `<tr><td>${i + 1}</td><td>${Math.round(p.score * 100)}%</td><td>${p.inRoi ? "yes" : "no"}</td><td>${p.dup ? "yes" : ""}</td><td>${p.counted ? "✔" : "—"}</td><td>${p.machine || ""}</td></tr>`).join("");
+  $("tbl").innerHTML = "<tr><th>#</th><th>confidence</th><th>in ROI</th><th>duplicate</th><th>ignored</th><th>counted</th><th>machine</th><th>box</th></tr>" +
+    d.people.map((p, i) => `<tr><td>${i + 1}</td><td>${Math.round(p.score * 100)}%</td><td>${p.inRoi ? "yes" : "no"}</td><td>${p.dup ? "yes" : ""}</td><td>${p.ignored ? "yes" : ""}</td><td>${p.counted ? "✔" : "—"}</td><td>${p.machine || ""}</td><td style="font-size:.75rem">${JSON.stringify(p.box)}</td></tr>`).join("");
 }
 
 cv.onclick = e => {

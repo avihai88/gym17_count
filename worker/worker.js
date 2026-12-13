@@ -17,6 +17,8 @@
 //   MACHINES     optional, machine areas for "who is on which machine", e.g.
 //                [{"name":"Treadmill","zone":[[0.06,0.6],[0.33,0.47],[0.37,0.55],[0.13,0.8]]}]
 //                A counted person is on a machine when their feet are inside its zone.
+//   IGNORE       optional, boxes of objects that look like people, e.g. a towel:
+//                [[x1,y1,x2,y2]]  (0..1). Detections overlapping one by IoU > 0.5 are ignored.
 //   ADMIN_ORIGIN optional, default https://avihai88.github.io
 // Binding (Worker -> Settings -> Bindings): Workers AI, variable name AI
 
@@ -96,9 +98,18 @@ async function analyze(env, debug) {
   }
   // The model often draws several boxes on one person: keep the most confident
   // and mark the others that overlap it heavily as duplicates.
+  // Known objects that look like people (e.g. a towel hanging on a machine): ignore
+  // detections that mostly overlap them. Done before merging duplicates, so an object
+  // can never hide a real person.
+  const ignore = env.IGNORE ? JSON.parse(env.IGNORE) : [];
+  for (const p of people) {
+    p.ignored = ignore.some((b) => iou(b, p.box) > 0.5);
+    if (p.ignored) p.counted = false;
+  }
   people.sort((a, b) => b.score - a.score);
   const kept = [];
   for (const p of people) {
+    if (p.ignored) continue;
     p.dup = kept.some((k) => sameObject(k.box, p.box));
     if (p.dup) p.counted = false;
     else kept.push(p);
@@ -118,7 +129,14 @@ async function analyze(env, debug) {
     machines: machines.map((m) => ({ name: m.name, busy: people.some((p) => p.machine === m.name) })),
   };
   if (!debug) return status;
-  return { ...status, width: w, height: h, minScore, roi, machineZones: machines, people, image: toBase64(jpg) };
+  return { ...status, width: w, height: h, minScore, roi, machineZones: machines, ignore, people, image: toBase64(jpg) };
+}
+
+function iou(a, b) {
+  const ix = Math.max(0, Math.min(a[2], b[2]) - Math.max(a[0], b[0]));
+  const iy = Math.max(0, Math.min(a[3], b[3]) - Math.max(a[1], b[1]));
+  const inter = ix * iy;
+  return inter / ((a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - inter);
 }
 
 function sameObject(a, b) {
