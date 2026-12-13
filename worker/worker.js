@@ -12,6 +12,7 @@
 //   ADMIN_KEY    long random string, only for you (secret)
 //   NVR_CHANNEL  optional, default 1901 (D19 main stream)
 //   SNAPSHOT_SIZE optional, e.g. 1920x1080 (NVR default snapshot is often only 704x576)
+//   BOX_SCALE    optional "sx,sy" correction for model boxes on large snapshots (measured)
 //   MIN_SCORE    optional, default 0.7 (detection confidence 0..1)
 //   ROI          optional, floor polygon in 0..1 coordinates, e.g.
 //                [[0.05,0.2],[0.95,0.2],[0.95,1],[0.05,1]]
@@ -49,7 +50,9 @@ export default {
         return withCors(json({ ok: false, error: "unauthorized" }, 401), adminOrigin);
       }
       try {
-        return withCors(json(await analyze(env, true)), adminOrigin);
+        const size = url.searchParams.get("size");
+        const e = size ? { ...env, SNAPSHOT_SIZE: size === "default" ? "" : size } : env;
+        return withCors(json(await analyze(e, true)), adminOrigin);
       } catch (e) {
         return withCors(json({ ok: false, error: String(e.message || e) }, 502), adminOrigin);
       }
@@ -93,6 +96,11 @@ async function analyze(env, debug) {
     if (d.label !== "person" || d.score < 0.3) continue;
     let { xmin, ymin, xmax, ymax } = d.box;
     if (Math.max(xmax, ymax) > 1.5 && w && h) { xmin /= w; xmax /= w; ymin /= h; ymax /= h; }
+    // Workers AI scales large images internally; BOX_SCALE ("sx,sy") maps its boxes back.
+    if (env.BOX_SCALE && w > 1000) {
+      const [sx, sy] = env.BOX_SCALE.split(",").map(Number);
+      xmin *= sx; xmax *= sx; ymin *= sy; ymax *= sy;
+    }
     const feet = [(xmin + xmax) / 2, ymax];
     const inRoi = !roi || pointInPoly(feet, roi);
     people.push({
