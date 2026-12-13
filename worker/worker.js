@@ -146,7 +146,7 @@ function sameObject(a, b) {
   const areaA = (a[2] - a[0]) * (a[3] - a[1]), areaB = (b[2] - b[0]) * (b[3] - b[1]);
   const iou = inter / (areaA + areaB - inter);
   const contained = inter / Math.min(areaA, areaB); // e.g. a box on just the upper body
-  return iou > 0.45 || contained > 0.8;
+  return iou > 0.45 || contained > 0.5;
 }
 
 function pointInPoly([x, y], poly) {
