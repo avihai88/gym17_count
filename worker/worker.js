@@ -18,7 +18,8 @@
 //                [{"name":"Treadmill","zone":[[0.06,0.6],[0.33,0.47],[0.37,0.55],[0.13,0.8]]}]
 //                A counted person is on a machine when their feet are inside its zone.
 //                Optional "max":1 caps how many people a machine can hold (extra boxes there
-//                are body parts or a towel).
+//                are body parts or a towel). "hidden":true keeps the machine out of the
+//                residents' list (it still applies its zone and cap).
 //   IGNORE       optional, boxes of objects that look like people, e.g. a towel:
 //                [[x1,y1,x2,y2]]  (0..1). Detections overlapping one by IoU > 0.5 are ignored.
 //   ADMIN_ORIGIN optional, default https://avihai88.github.io
@@ -136,7 +137,8 @@ async function analyze(env, debug) {
   const count = people.filter((p) => p.counted).length;
   const status = {
     ok: true, count, updated: nowIso(),
-    machines: machines.map((m) => ({ name: m.name, busy: people.some((p) => p.machine === m.name) })),
+    machines: machines.filter((m) => !m.hidden)
+      .map((m) => ({ name: m.name, busy: people.some((p) => p.machine === m.name) })),
   };
   if (!debug) return status;
   return { ...status, width: w, height: h, minScore, roi, machineZones: machines, ignore, people, image: toBase64(jpg) };
