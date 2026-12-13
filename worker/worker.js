@@ -17,6 +17,8 @@
 //   MACHINES     optional, machine areas for "who is on which machine", e.g.
 //                [{"name":"Treadmill","zone":[[0.06,0.6],[0.33,0.47],[0.37,0.55],[0.13,0.8]]}]
 //                A counted person is on a machine when their feet are inside its zone.
+//                Optional "max":1 caps how many people a machine can hold (extra boxes there
+//                are body parts or a towel).
 //   IGNORE       optional, boxes of objects that look like people, e.g. a towel:
 //                [[x1,y1,x2,y2]]  (0..1). Detections overlapping one by IoU > 0.5 are ignored.
 //   ADMIN_ORIGIN optional, default https://avihai88.github.io
@@ -114,8 +116,6 @@ async function analyze(env, debug) {
     if (p.dup) p.counted = false;
     else kept.push(p);
   }
-  const count = people.filter((p) => p.counted).length;
-
   // Which machine each counted person is on: the zone that contains their feet.
   const machines = env.MACHINES ? JSON.parse(env.MACHINES) : [];
   for (const p of people) {
@@ -124,6 +124,16 @@ async function analyze(env, debug) {
     const m = machines.find((m) => pointInPoly(feet, m.zone));
     if (m) p.machine = m.name;
   }
+  // A machine with "max" holds at most that many people: extra boxes there are body
+  // parts or objects (e.g. a towel) next to the person using it.
+  for (const m of machines) {
+    if (!m.max) continue;
+    people.filter((p) => p.counted && p.machine === m.name)
+      .sort((a, b) => b.score - a.score)
+      .slice(m.max)
+      .forEach((p) => { p.counted = false; p.capped = true; });
+  }
+  const count = people.filter((p) => p.counted).length;
   const status = {
     ok: true, count, updated: nowIso(),
     machines: machines.map((m) => ({ name: m.name, busy: people.some((p) => p.machine === m.name) })),
