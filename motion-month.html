@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>חדר הכושר – שעות פעילות ושעות מתות (חודש אחרון)</title>
+<style>
+  :root { --bg:#f4f5f7; --card:#fff; --ink:#1d2433; --muted:#6b7280; --line:#e5e7eb; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:system-ui,-apple-system,"Segoe UI",Arial,sans-serif; background:var(--bg); color:var(--ink); padding:16px; }
+  .card { background:var(--card); border-radius:20px; box-shadow:0 6px 24px rgba(0,0,0,.08); padding:22px 20px; max-width:980px; margin:0 auto; }
+  h1 { font-size:1.3rem; margin:0 0 4px; }
+  .sub { color:var(--muted); font-size:.9rem; margin-bottom:16px; line-height:1.5; }
+  .grid { display:grid; grid-template-columns: 34px repeat(24, minmax(9px, 1fr)); gap:2px; direction:ltr; }
+  .hlabel { font-size:.7rem; color:var(--muted); text-align:center; padding-bottom:2px; }
+  .dlabel { font-size:.8rem; display:flex; align-items:center; padding-left:2px; }
+  .cell { height:28px; border-radius:4px; outline-offset:1px; cursor:default; }
+  .cell:hover, .cell:focus { outline:2px solid var(--ink); }
+  .legend { display:flex; align-items:center; gap:8px; margin:12px 0 4px; font-size:.8rem; color:var(--muted); flex-wrap:wrap; }
+  .ramp { display:flex; gap:2px; direction:rtl; }
+  .ramp i { width:22px; height:12px; border-radius:3px; display:block; }
+  #info { font-size:.9rem; color:var(--muted); min-height:1.5em; margin:8px 0 0; }
+  h2 { font-size:1.05rem; margin:22px 0 8px; }
+  .quiet { list-style:none; padding:0; margin:0; display:grid; gap:6px; }
+  .quiet li { background:#f8fafc; border-radius:10px; padding:8px 12px; font-size:.95rem; line-height:1.5; }
+  .quiet b { display:inline-block; min-width:62px; }
+  .quiet bdi { white-space:nowrap; }
+  .note { font-size:.8rem; color:var(--muted); margin-top:18px; line-height:1.6; }
+  details { margin-top:14px; font-size:.85rem; }
+  table { border-collapse:collapse; width:100%; margin-top:8px; }
+  th, td { border-bottom:1px solid var(--line); padding:4px 6px; text-align:right; }
+  @media (max-width:520px) { .cell { height:22px; border-radius:3px; } .grid { gap:1px; grid-template-columns: 28px repeat(24, minmax(8px, 1fr)); } .card { padding:18px 12px; } }
+</style>
+</head>
+<body>
+<main class="card">
+  <h1>מתי יש פעילות בחדר הכושר?</h1>
+  <div class="sub">לפי הקלטות התנועה של המצלמה, <bdi dir="ltr">24.11–26.12.2026</bdi> (כ-<bdi dir="ltr">4–5</bdi> שבועות לכל יום בשבוע). כל ריבוע מראה בכמה מהשבועות הייתה פעילות אמיתית בשעה הזו.</div>
+
+  <div class="grid" id="grid" role="grid" aria-label="אחוז השבועות עם פעילות, לפי יום ושעה"></div>
+
+  <div class="legend">
+    <span>בכמה מהשבועות הייתה פעילות:</span>
+    <span>אף פעם</span>
+    <span class="ramp" id="ramp"></span>
+    <span>כל שבוע</span>
+  </div>
+  <p id="info" aria-live="polite" aria-atomic="true">אפשר לגעת בריבוע (או לעבור עליו עם העכבר) כדי לראות פרטים.</p>
+
+  <h2>השעות המתות בכל יום (<bdi dir="ltr">06:00–23:00</bdi>)</h2>
+  <ul class="quiet" id="quiet"></ul>
+  <p class="note">בלילה, בין 01:00 ל-05:00, כמעט אף פעם אין פעילות, בכל ימות השבוע.</p>
+
+  <details>
+    <summary>הצג כטבלה</summary>
+    <table id="tbl"></table>
+  </details>
+
+  <p class="note">איך זה חושב: הקלטות שהמרווח ביניהן פחות מדקה אוחדו לאירוע אחד. אירועים קצרים מ-3 דקות נחשבו להתראות שווא (למשל שינוי תאורה) והוסרו. שעה נחשבת "פעילה" אם היו בה לפחות 5 דקות של תנועה אמיתית. תנועה מראה שמישהו היה שם, לא כמה אנשים. אין כאן שום תמונה או וידאו, רק זמנים.</p>
+</main>
+
+<script>
+const DAYS = ["ראשון", "שני", "שלישי", "רביעי", "חמישי", "שישי", "שבת"];
+const SHORT = ["א׳", "ב׳", "ג׳", "ד׳", "ה׳", "ו׳", "ש׳"];
+const WEEKS = [4, 4, 4, 5, 5, 5, 5];
+// % of weeks with real activity in that hour (rows Sun..Sat, columns 00..23)
+const GRID = ["50,0,0,0,0,50,100,50,75,75,75,75,50,75,50,75,50,50,100,75,100,100,100,75","50,0,0,0,0,100,100,75,100,100,75,75,50,100,100,50,75,75,100,100,100,100,100,75","0,0,0,0,0,50,25,25,75,75,50,100,75,50,75,75,100,100,75,75,100,80,60,100","100,20,0,0,0,80,80,60,80,100,60,60,60,80,20,40,20,100,80,100,100,100,60,60","0,20,0,0,0,20,20,40,60,80,60,80,100,100,80,40,40,60,100,100,100,100,80,60","0,40,0,0,20,20,20,40,100,100,100,80,60,100,80,100,40,20,20,40,60,0,0,0","40,40,0,0,0,20,20,0,20,20,40,20,0,40,40,20,20,60,100,100,100,75,75,75"].map(r => r.split(",").map(Number));
+// average active minutes in that hour
+const MINS = ["13,0,0,0,0,20,35,21,16,31,38,36,22,38,25,33,18,18,34,32,56,45,42,9","6,0,0,0,1,34,35,20,45,53,33,14,25,41,27,11,29,38,48,53,46,56,56,14","0,0,0,0,0,25,8,8,20,37,16,39,19,25,13,26,17,26,26,43,53,33,20,14","24,4,0,0,0,37,28,7,31,38,23,13,28,30,7,9,6,31,35,50,48,36,35,19","1,9,0,0,0,5,9,4,24,28,26,32,36,49,22,8,7,19,43,47,51,36,27,22","1,6,0,0,2,8,4,7,32,41,43,30,19,36,25,36,8,8,5,18,16,1,1,1","8,9,1,1,1,8,9,0,6,1,13,3,0,16,16,12,2,9,52,59,47,34,42,24"].map(r => r.split(",").map(Number));
+const RAMP = ["#cce3fd", "#9dc8f7", "#6aabf1", "#338ced", "#2370cd", "#1757ac", "#0e3d7e"];
+const QUIET_MAX = 25, OPEN_FROM = 6, OPEN_TO = 23;
+const $ = id => document.getElementById(id);
+const pad = h => String(h % 24).padStart(2, "0") + ":00";
+const span = (a, b) => `<bdi dir="ltr">${pad(a)}–${pad(b)}</bdi>`;
+const colorFor = p => RAMP[Math.min(RAMP.length - 1, Math.floor(p / 100 * RAMP.length))];
+
+$("ramp").innerHTML = RAMP.map(c => `<i style="background:${c}"></i>`).join("");
+
+let html = `<div></div>` + Array.from({ length: 24 }, (_, h) => `<div class="hlabel">${h % 3 === 0 ? h : ""}</div>`).join("");
+for (let d = 0; d < 7; d++) {
+  html += `<div class="dlabel">${SHORT[d]}</div>`;
+  for (let h = 0; h < 24; h++) {
+    const weeks = Math.round(GRID[d][h] * WEEKS[d] / 100);
+    html += `<div class="cell" tabindex="0" data-d="${d}" data-h="${h}" style="background:${colorFor(GRID[d][h])}" aria-label="${DAYS[d]} ${pad(h)}: פעילות ב-${weeks} מתוך ${WEEKS[d]} שבועות"></div>`;
+  }
+}
+$("grid").innerHTML = html;
+$("grid").querySelectorAll(".cell").forEach(el => {
+  const show = () => {
+    const d = +el.dataset.d, h = +el.dataset.h, weeks = Math.round(GRID[d][h] * WEEKS[d] / 100);
+    $("info").innerHTML = `<b>יום ${DAYS[d]} ${span(h, h + 1)}</b>: פעילות ב-${weeks} מתוך ${WEEKS[d]} שבועות, בממוצע כ-${MINS[d][h]} דקות פעילות בשעה`;
+  };
+  el.addEventListener("mouseenter", show); el.addEventListener("focus", show); el.addEventListener("click", show);
+});
+
+const items = [];
+for (let d = 0; d < 7; d++) {
+  const ranges = []; let start = null;
+  for (let h = OPEN_FROM; h <= OPEN_TO; h++) {
+    const quiet = h < OPEN_TO && GRID[d][h] <= QUIET_MAX;
+    if (quiet && start === null) start = h;
+    if (!quiet && start !== null) { ranges.push(span(start, h)); start = null; }
+  }
+  items.push(`<li><b>${DAYS[d]}</b> ${ranges.length ? ranges.join(", ") : "אין שעה שבה החדר בדרך כלל ריק"}</li>`);
+}
+$("quiet").innerHTML = items.join("");
+
+const rows = [];
+for (let d = 0; d < 7; d++) for (let h = 0; h < 24; h++)
+  rows.push(`<tr><td>${DAYS[d]}</td><td>${span(h, h + 1)}</td><td>${Math.round(GRID[d][h] * WEEKS[d] / 100)} מתוך ${WEEKS[d]}</td><td>${MINS[d][h]}</td></tr>`);
+$("tbl").innerHTML = `<tr><th>יום</th><th>שעה</th><th>שבועות עם פעילות</th><th>דקות פעילות בממוצע</th></tr>` + rows.join("");
+</script>
+</body>
+</html>
