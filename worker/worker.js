@@ -26,6 +26,9 @@
 //                [[x1,y1,x2,y2]]  (0..1). Detections overlapping one by IoU > 0.5 are ignored.
 //   ADMIN_ORIGIN optional, default https://avihai88.github.io
 // Binding (Worker -> Settings -> Bindings): Workers AI, variable name AI
+// Optional for statistics: D1 database binding DB + cron trigger "*/5 * * * *".
+//   The cron saves {time, count} every 5 minutes; GET /stats returns averages per
+//   weekday and hour (Israel time). Only numbers are stored, never images.
 
 import { connect } from "cloudflare:sockets";
 
@@ -75,7 +78,49 @@ export default {
       return withCors(json(cached.status), "*");
     }
 
+    if (url.pathname === "/stats") {
+      if (!env.DB) return withCors(json({ ok: false, error: "no database" }), "*");
+      const days = Math.max(1, Math.min(Number(url.searchParams.get("days")) || 28, 365));
+      const since = Math.floor(Date.now() / 1000) - days * 86400;
+      try {
+        const cells = await env.DB.prepare(
+          "SELECT dow, hour, COUNT(*) AS n, SUM(count = 0) AS empty, AVG(count) AS avg, MAX(count) AS peak " +
+          "FROM samples WHERE ts >= ? GROUP BY dow, hour"
+        ).bind(since).all();
+        const meta = await env.DB.prepare(
+          "SELECT MIN(ts) AS first, MAX(ts) AS last, COUNT(*) AS n FROM samples WHERE ts >= ?"
+        ).bind(since).first();
+        return withCors(json({ ok: true, days, first: meta.first, last: meta.last, samples: meta.n, cells: cells.results }), "*");
+      } catch (e) {
+        return withCors(json({ ok: false, error: "no data yet" }), "*");
+      }
+    }
+
     return new Response("not found", { status: 404 });
+  },
+
+  // Cron trigger (every 5 minutes): save just the time and the count. No images.
+  async scheduled(event, env) {
+    if (!env.DB) return;
+    let status;
+    try {
+      status = await analyze(env, false);
+      cached = { status, at: Date.now() };
+    } catch (e) {
+      console.log("scheduled check failed:", String(e.message || e));
+      return;
+    }
+    const now = new Date();
+    const parts = new Intl.DateTimeFormat("en-US", {
+      timeZone: "Asia/Jerusalem", weekday: "short", hour: "numeric", hourCycle: "h23",
+    }).formatToParts(now);
+    const dow = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].indexOf(parts.find((p) => p.type === "weekday").value);
+    const hour = Number(parts.find((p) => p.type === "hour").value) % 24;
+    await env.DB.batch([
+      env.DB.prepare("CREATE TABLE IF NOT EXISTS samples (ts INTEGER PRIMARY KEY, count INTEGER NOT NULL, dow INTEGER NOT NULL, hour INTEGER NOT NULL)"),
+      env.DB.prepare("INSERT OR REPLACE INTO samples (ts, count, dow, hour) VALUES (?, ?, ?, ?)")
+        .bind(Math.floor(now.getTime() / 1000), status.count, dow, hour),
+    ]);
   },
 };
 

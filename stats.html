@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>חדר הכושר – שעות שקטות</title>
+<style>
+  :root {
+    --bg:#f4f5f7; --card:#fff; --ink:#1d2433; --muted:#6b7280; --line:#e5e7eb;
+    /* sequential blue ramp, light = usually empty, dark = usually occupied */
+    --s0:#cce3fd; --s1:#9dc8f7; --s2:#6aabf1; --s3:#338ced; --s4:#2370cd; --s5:#1757ac; --s6:#0e3d7e;
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:system-ui,-apple-system,"Segoe UI",Arial,sans-serif; background:var(--bg); color:var(--ink); padding:16px; }
+  .card { background:var(--card); border-radius:20px; box-shadow:0 6px 24px rgba(0,0,0,.08); padding:22px 20px; max-width:980px; margin:0 auto; }
+  h1 { font-size:1.3rem; margin:0 0 4px; }
+  .sub { color:var(--muted); font-size:.9rem; margin-bottom:14px; }
+  .filters { display:flex; gap:6px; margin-bottom:14px; flex-wrap:wrap; }
+  .filters button { border:1px solid var(--line); background:#fff; border-radius:999px; padding:6px 14px; font:inherit; font-size:.9rem; cursor:pointer; color:var(--ink); }
+  .filters button[aria-pressed="true"] { background:var(--ink); color:#fff; border-color:var(--ink); }
+  .grid-wrap { overflow-x:auto; }
+  .grid { display:grid; grid-template-columns: 28px repeat(24, minmax(9px, 1fr)); gap:2px; direction:ltr; }
+  @media (max-width:520px) { .cell { height:22px; border-radius:3px; } .grid { gap:1px; } .card { padding:18px 12px; } }
+  .hlabel { font-size:.7rem; color:var(--muted); text-align:center; padding-bottom:2px; }
+  .dlabel { font-size:.8rem; color:var(--ink); display:flex; align-items:center; justify-content:flex-start; padding-left:2px; }
+  .cell { height:28px; border-radius:4px; position:relative; cursor:default; outline-offset:1px; }
+  .cell.nodata { background:repeating-linear-gradient(45deg,#f3f4f6 0 4px,#fff 4px 8px); border:1px dashed var(--line); }
+  .cell:hover, .cell:focus { outline:2px solid var(--ink); }
+  #tip { position:fixed; pointer-events:none; background:#1d2433; color:#fff; font-size:.8rem; padding:6px 9px; border-radius:8px; line-height:1.45; display:none; z-index:10; max-width:220px; }
+  .legend { display:flex; align-items:center; gap:8px; margin:12px 0 4px; font-size:.8rem; color:var(--muted); flex-wrap:wrap; }
+  .ramp { display:flex; gap:2px; direction:rtl; } /* light end sits next to "ריק" */
+  .ramp i { width:22px; height:12px; border-radius:3px; display:block; }
+  .nd { width:22px; height:12px; border-radius:3px; display:inline-block; background:repeating-linear-gradient(45deg,#f3f4f6 0 3px,#fff 3px 6px); border:1px dashed var(--line); vertical-align:middle; }
+  h2 { font-size:1.05rem; margin:22px 0 8px; }
+  .quiet { list-style:none; padding:0; margin:0; display:grid; gap:6px; }
+  .quiet li { background:#f8fafc; border-radius:10px; padding:8px 12px; font-size:.95rem; }
+  .quiet b { display:inline-block; min-width:62px; }
+  .quiet bdi { white-space:nowrap; }
+  .warn { background:#fff7ed; color:#9a3412; border-radius:10px; padding:8px 12px; font-size:.9rem; margin-bottom:12px; display:none; }
+  details { margin-top:18px; font-size:.85rem; }
+  table { border-collapse:collapse; width:100%; margin-top:8px; }
+  th, td { border-bottom:1px solid var(--line); padding:4px 6px; text-align:right; }
+  .back { display:inline-block; margin-top:16px; font-size:.9rem; color:#2370cd; }
+</style>
+</head>
+<body>
+<main class="card">
+  <h1>מתי חדר הכושר שקט?</h1>
+  <div class="sub" id="sub">טוען נתונים…</div>
+  <div class="warn" id="warn"></div>
+
+  <div class="filters" role="group" aria-label="טווח">
+    <button data-days="7">שבוע אחרון</button>
+    <button data-days="28" aria-pressed="true">4 שבועות</button>
+    <button data-days="90">3 חודשים</button>
+  </div>
+
+  <div class="grid-wrap"><div class="grid" id="grid" role="grid" aria-label="אחוז הזמן שמישהו מתאמן, לפי יום ושעה"></div></div>
+
+  <div class="legend">
+    <span>כמה מהזמן מישהו מתאמן:</span>
+    <span>ריק</span>
+    <span class="ramp" id="ramp"></span>
+    <span>תמיד יש מישהו</span>
+    <span style="margin-inline-start:12px"><span class="nd"></span> אין עדיין נתונים</span>
+  </div>
+
+  <h2>השעות השקטות בכל יום</h2>
+  <ul class="quiet" id="quiet"></ul>
+
+  <details>
+    <summary>הצג כטבלה</summary>
+    <table id="tbl"></table>
+  </details>
+
+  <a class="back" href="./">← חזרה למונה</a>
+</main>
+<div id="tip" role="tooltip"></div>
+
+<script>
+const WORKER = "https://gym17-count.avihai88.workers.dev";
+const DAYS = ["ראשון", "שני", "שלישי", "רביעי", "חמישי", "שישי", "שבת"];
+const SHORT = ["א׳", "ב׳", "ג׳", "ד׳", "ה׳", "ו׳", "ש׳"];
+const RAMP = ["--s0","--s1","--s2","--s3","--s4","--s5","--s6"].map(v => getComputedStyle(document.documentElement).getPropertyValue(v).trim());
+const MIN_SAMPLES = 3;          // fewer samples in a cell than this = "no data"
+const QUIET = 0.9;              // empty at least 90% of the time = quiet
+const OPEN_FROM = 6, OPEN_TO = 23; // only suggest hours people actually train
+const $ = id => document.getElementById(id);
+const pad = h => String(h).padStart(2, "0") + ":00";
+const span = (a, b) => `<bdi dir="ltr">${pad(a)}–${pad(b)}</bdi>`; // keep times left-to-right inside Hebrew text
+const pct = x => `<bdi dir="ltr">${x}%</bdi>`;
+
+$("ramp").innerHTML = RAMP.map(c => `<i style="background:${c}"></i>`).join("");
+
+document.querySelectorAll(".filters button").forEach(b => b.onclick = () => {
+  document.querySelectorAll(".filters button").forEach(x => x.setAttribute("aria-pressed", x === b));
+  load(+b.dataset.days);
+});
+
+function colorFor(occupied) { // 0..1 share of time someone is there
+  return RAMP[Math.min(RAMP.length - 1, Math.floor(occupied * RAMP.length))];
+}
+
+async function load(days) {
+  $("sub").textContent = "טוען נתונים…";
+  let d;
+  try { d = await (await fetch(`${WORKER}/stats?days=${days}&t=${Date.now()}`, { cache: "no-store" })).json(); }
+  catch { d = { ok: false, error: "network" }; }
+  if (!d.ok) {
+    $("sub").textContent = d.error === "no data yet" || d.error === "no database"
+      ? "עדיין אין נתונים. המונה שומר את מספר המתאמנים כל 5 דקות, והגרף יתמלא בימים הקרובים."
+      : "לא ניתן לטעון את הנתונים כרגע.";
+    render(new Map()); return;
+  }
+  const cells = new Map(d.cells.map(c => [c.dow + "-" + c.hour, c]));
+  const coveredDays = d.first ? Math.max(1, Math.round((d.last - d.first) / 86400)) : 0;
+  const from = d.first ? new Date(d.first * 1000).toLocaleDateString("he-IL") : "";
+  $("sub").textContent = `מבוסס על ${d.samples.toLocaleString("he-IL")} בדיקות (כל 5 דקות) מאז ${from}. שעון ישראל.`;
+  const w = $("warn");
+  if (coveredDays < 14) { w.style.display = "block"; w.textContent = `יש נתונים רק מ-${coveredDays} ימים, כך שהתמונה עדיין חלקית. היא תהיה אמינה יותר אחרי שבועיים–שלושה.`; }
+  else w.style.display = "none";
+  render(cells);
+}
+
+function render(cells) {
+  const g = $("grid");
+  let html = `<div></div>` + Array.from({ length: 24 }, (_, h) => `<div class="hlabel">${h % 3 === 0 ? h : ""}</div>`).join("");
+  for (let dow = 0; dow < 7; dow++) {
+    html += `<div class="dlabel">${SHORT[dow]}</div>`;
+    for (let h = 0; h < 24; h++) {
+      const c = cells.get(dow + "-" + h);
+      if (!c || c.n < MIN_SAMPLES) { html += `<div class="cell nodata" tabindex="0" data-k="${dow}-${h}"></div>`; continue; }
+      const occ = 1 - c.empty / c.n;
+      html += `<div class="cell" tabindex="0" data-k="${dow}-${h}" style="background:${colorFor(occ)}"></div>`;
+    }
+  }
+  g.innerHTML = html;
+  g.querySelectorAll(".cell").forEach(el => {
+    const [dow, h] = el.dataset.k.split("-").map(Number);
+    const c = cells.get(el.dataset.k);
+    const text = (!c || c.n < MIN_SAMPLES)
+      ? `<b>${DAYS[dow]} ${span(h, (h + 1) % 24)}</b><br>אין עדיין מספיק נתונים`
+      : `<b>${DAYS[dow]} ${span(h, (h + 1) % 24)}</b><br>ריק ${pct(Math.round(100 * c.empty / c.n))} מהזמן<br>בממוצע ${(+c.avg).toFixed(1)} מתאמנים · שיא ${c.peak}`;
+    const show = e => { const t = $("tip"); t.innerHTML = text; t.style.display = "block";
+      const r = el.getBoundingClientRect(); t.style.left = Math.min(window.innerWidth - t.offsetWidth - 8, Math.max(8, r.left + r.width / 2 - t.offsetWidth / 2)) + "px"; t.style.top = (r.top - t.offsetHeight - 8 < 0 ? r.bottom + 8 : r.top - t.offsetHeight - 8) + "px"; };
+    el.onmouseenter = show; el.onfocus = show;
+    el.onmouseleave = el.onblur = () => $("tip").style.display = "none";
+  });
+
+  // quiet ranges per day, within opening hours
+  const list = [];
+  for (let dow = 0; dow < 7; dow++) {
+    const ranges = []; let start = null;
+    for (let h = OPEN_FROM; h <= OPEN_TO; h++) {
+      const c = cells.get(dow + "-" + h);
+      const quiet = h < OPEN_TO && c && c.n >= MIN_SAMPLES && c.empty / c.n >= QUIET;
+      if (quiet && start === null) start = h;
+      if (!quiet && start !== null) { ranges.push(span(start, h)); start = null; }
+    }
+    const hasData = [...cells.keys()].some(k => k.startsWith(dow + "-"));
+    list.push(`<li><b>${DAYS[dow]}</b> ${!hasData ? "אין עדיין נתונים" : ranges.length ? ranges.join(", ") : "אין שעה קבועה שבה החדר בדרך כלל ריק"}</li>`);
+  }
+  $("quiet").innerHTML = list.join("");
+
+  // table view
+  const rows = [];
+  for (let dow = 0; dow < 7; dow++) for (let h = 0; h < 24; h++) {
+    const c = cells.get(dow + "-" + h); if (!c) continue;
+    rows.push(`<tr><td>${DAYS[dow]}</td><td>${pad(h)}</td><td>${pct(Math.round(100 * c.empty / c.n))}</td><td>${(+c.avg).toFixed(1)}</td><td>${c.peak}</td><td>${c.n}</td></tr>`);
+  }
+  $("tbl").innerHTML = `<tr><th>יום</th><th>שעה</th><th>ריק</th><th>ממוצע מתאמנים</th><th>שיא</th><th>בדיקות</th></tr>` + rows.join("");
+}
+
+load(28);
+</script>
+</body>
+</html>
